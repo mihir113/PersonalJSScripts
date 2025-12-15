@@ -1,0 +1,186 @@
+// ==UserScript==
+// @name         Inject Export Button in CLM
+// @namespace    http://tampermonkey.net/
+// @version      2025-10-14
+// @description  Adds Export CLM button before Add Implementation button, sends PUTs, triggers POST, and shows spinner during export
+// @author       You
+// @match        *https://clm.oracle.com/oalapp/web/clm/ui/?ojr=implementations*
+// @grant        none
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    function showSpinner() {
+        const spinner = document.createElement('div');
+        spinner.id = 'clmSpinnerOverlay';
+        spinner.style.position = 'fixed';
+        spinner.style.top = '0';
+        spinner.style.left = '0';
+        spinner.style.width = '100vw';
+        spinner.style.height = '100vh';
+        spinner.style.background = 'rgba(255, 255, 255, 0.6)';
+        spinner.style.zIndex = '9999';
+        spinner.style.display = 'flex';
+        spinner.style.alignItems = 'center';
+        spinner.style.justifyContent = 'center';
+        spinner.innerHTML = `
+            <div style="
+                border: 6px solid #f3f3f3;
+                border-top: 6px solid #0072C6;
+                border-radius: 50%;
+                width: 40px;
+                height: 40px;
+                animation: spin 1s linear infinite;
+            "></div>
+            <style>
+                @keyframes spin {
+                    0% { transform: rotate(0deg); }
+                    100% { transform: rotate(360deg); }
+                }
+            </style>
+        `;
+        document.body.appendChild(spinner);
+    }
+
+    function hideSpinner() {
+        const spinner = document.getElementById('clmSpinnerOverlay');
+        if (spinner) spinner.remove();
+    }
+
+    function exportCLMData() {
+        showSpinner();
+
+        const rows = document.querySelectorAll('table tbody tr');
+        if (!rows.length) {
+            hideSpinner();
+            alert("No data rows found to send.");
+            return;
+        }
+
+        let completed = 0;
+        const total = rows.length;
+
+        rows.forEach(row => {
+            const getText = (selector) => {
+                const el = row.querySelector(selector);
+                return el ? el.textContent.trim() : "";
+            };
+
+            const name = getText('a[on-click*="gotoc360customerDetails"]');
+            const status = getText('div.oj-badge');
+            const dateA = row.querySelector('a[on-click="[[(e)=>NavigationHelper.preventDefaultAndNavigateTo(e,() => NavigationHelper.goToMilestoneDetails(cell.item.data.implementationId, cell.item.data.rolloutId, cell.item.data.goLiveMilestone.phaseId, cell.item.data.goLiveMilestone.milestoneId))]]"]');
+            let date = dateA ? dateA.textContent.trim() : "TBD";
+            const supportLead = getText('span[id^="support_lead_popup_"][id$="label"]');
+            const region = getText('span[id^="regions_popup_"][id$="label"]');
+
+            let regId = "";
+            const regIdDivs = row.querySelectorAll('div.oj-text-color-secondary');
+            for (const div of regIdDivs) {
+                const txt = div.textContent.trim();
+                if (txt.startsWith("Reg. ID:")) {
+                    const match = txt.match(/Reg\. ID:\s*(.*)/);
+                    regId = match ? match[1] : "";
+                    break;
+                }
+            }
+
+            const projectUrlEl = row.querySelector('a[id^="rollout_name_popup_"][id$="label"]');
+            const projectUrl = projectUrlEl ? projectUrlEl.getAttribute('href') : "";
+
+            const milestone = getText('a[on-click*="nextMajorMilestone"]');
+
+            const headers = {
+                "ACCOUNT_NAME": name,
+                "STATUS": status,
+                "GOLIVEDATE": date,
+                "SUPPORTLEAD": supportLead,
+                "REGION": region,
+                "REG_ID": regId,
+                "PROJECTURL": projectUrl,
+                "NEXT_MAJOR_MILESTONE": milestone
+            };
+
+            fetch("https://apex.oraclecorp.com/pls/apex/crm_bi/data/addRows", {
+                method: "PUT",
+                headers: headers
+            })
+            .then(response => {
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                return response.text();
+            })
+            .then(data => {
+                console.log("✅ Row sent successfully:", data);
+            })
+            .catch(error => {
+                console.error("❌ Error sending row:", error);
+            })
+            .finally(() => {
+                completed++;
+                if (completed === total) {
+                    // Trigger POST after all PUTs complete
+                    fetch("https://apex.oraclecorp.com/pls/apex/crm_bi/data/runFusionJobs", {
+                        method: "POST"
+                    })
+                    .then(response => {
+                        if (!response.ok) throw new Error(`Fusion job failed: HTTP ${response.status}`);
+                        return response.text();
+                    })
+                    .then(data => {
+                        console.log("✅ Fusion job triggered:", data);
+                        alert("All rows sent and fusion job triggered.");
+                    })
+                    .catch(error => {
+                        console.error("❌ Error triggering fusion job:", error);
+                        alert("Rows sent, but fusion job failed.");
+                    })
+                    .finally(() => {
+                        hideSpinner();
+                    });
+                }
+            });
+        });
+    }
+
+    function injectButtonBeforeAddImplementation() {
+        const labelSpans = Array.from(document.querySelectorAll('.oj-button-label .oj-button-text'));
+        const addImplSpan = labelSpans.find(span => span.textContent.trim() === 'Add Implementation');
+
+        if (!addImplSpan) return;
+
+        const labelDiv = addImplSpan.closest('.oj-button-label');
+        const buttonContainer = labelDiv?.closest('.oj-button');
+
+        if (!buttonContainer || document.querySelector('#exportCLMButton')) return;
+
+        const exportBtn = document.createElement('button');
+        exportBtn.id = 'exportCLMButton';
+        exportBtn.textContent = 'Export CLM';
+        exportBtn.style.marginRight = '12px';
+        exportBtn.style.padding = '6px 12px';
+        exportBtn.style.fontSize = '13px';
+        exportBtn.style.cursor = 'pointer';
+        exportBtn.style.border = '1px solid #0072C6';
+        exportBtn.style.backgroundColor = '#f4f4f4';
+        exportBtn.style.borderRadius = '4px';
+        exportBtn.style.color = '#0072C6';
+
+        exportBtn.addEventListener('click', exportCLMData);
+
+        buttonContainer.parentNode.insertBefore(exportBtn, buttonContainer);
+        console.log("✅ Export button inserted before Add Implementation");
+    }
+
+    const observer = new MutationObserver((mutations, obs) => {
+        const labelSpans = document.querySelectorAll('.oj-button-label .oj-button-text');
+        if (Array.from(labelSpans).some(span => span.textContent.trim() === 'Add Implementation')) {
+            injectButtonBeforeAddImplementation();
+            obs.disconnect();
+        }
+    });
+
+    observer.observe(document.body, {
+        childList: true,
+        subtree: true
+    });
+})();
